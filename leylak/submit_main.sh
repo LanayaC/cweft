@@ -17,6 +17,11 @@
 #   --repetitions R ...    which of 1 2 3 (default: all three)
 #   --after JOBID      the first job waits for this job too (to append to a chain)
 #   --time HH:MM:SS    one time limit for every job, instead of the per-model ones
+#   --gpu-memory-utilization F
+#                      fraction of the card vLLM may claim, passed to every job
+#                      (default 0.85). gpu5 is shared: at run_model.sbatch's own
+#                      default, 0.92, vLLM ran out of memory during warm-up while
+#                      another user held about 3.6 GiB of the same card.
 #   --dry-run          print the sbatch commands and submit nothing
 #
 # Every job: --max-model-len 65536, levels L1 L2 L3a L3b, --concurrency 8, the
@@ -35,6 +40,7 @@ TEMPERATURES_ALL=(0.0 0.5 1.0)
 REPETITIONS_ALL=(1 2 3)
 LEVELS=(L1 L2 L3a L3b)
 MAX_MODEL_LEN=65536
+GPU_MEM_DEFAULT=0.85
 CONCURRENCY=8
 VULNS_FILE=data/main_run_vulns.txt
 
@@ -56,7 +62,7 @@ declare -A SHORT=(
 )
 
 die() { echo "submit_main.sh: $*" >&2; exit 2; }
-usage() { sed -n '3,30p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '3,/^$/p' "$0" | sed '/^$/d; s/^# \{0,1\}//'; exit "${1:-0}"; }
 
 in_list() {   # in_list VALUE ITEM...
     local v="$1"; shift
@@ -65,7 +71,7 @@ in_list() {   # in_list VALUE ITEM...
     return 1
 }
 
-CARD="" PORT="" AFTER="" TIME_ALL="" DRY_RUN=0
+CARD="" PORT="" AFTER="" TIME_ALL="" DRY_RUN=0 GPU_MEM="$GPU_MEM_DEFAULT"
 SEL_MODELS=() SEL_TEMPS=() SEL_REPS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -73,6 +79,9 @@ while [[ $# -gt 0 ]]; do
         --port)  [[ $# -ge 2 ]] || die "--port needs a value"; PORT="$2"; shift 2 ;;
         --after) [[ $# -ge 2 ]] || die "--after needs a job id"; AFTER="$2"; shift 2 ;;
         --time)  [[ $# -ge 2 ]] || die "--time needs HH:MM:SS"; TIME_ALL="$2"; shift 2 ;;
+        --gpu-memory-utilization)
+            [[ $# -ge 2 ]] || die "--gpu-memory-utilization needs a fraction"
+            GPU_MEM="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         --models|--temperatures|--repetitions)
             opt="$1"; shift
@@ -97,6 +106,11 @@ done
 [[ -z "$AFTER" || "$AFTER" =~ ^[0-9]+$ ]] || die "--after takes a numeric job id (got $AFTER)"
 [[ -z "$TIME_ALL" || "$TIME_ALL" =~ ^[0-9]{1,2}:[0-5][0-9]:[0-5][0-9]$ ]] \
     || die "--time takes HH:MM:SS (got $TIME_ALL)"
+# The rule run_model.sbatch applies, checked here so a typo is refused now
+# rather than by every job in the chain as it starts.
+GPU_MEM_RE='^(0?\.0*[1-9][0-9]*|1|1\.0+)$'
+[[ "$GPU_MEM" =~ $GPU_MEM_RE ]] \
+    || die "--gpu-memory-utilization takes a fraction in (0,1], e.g. 0.85 (got $GPU_MEM)"
 if [[ -n "$TIME_ALL" ]]; then
     IFS=: read -r th tm ts <<<"$TIME_ALL"
     (( 10#$th * 3600 + 10#$tm * 60 + 10#$ts <= 12 * 3600 )) \
@@ -138,7 +152,7 @@ if (( ! DRY_RUN )); then
 fi
 
 N_JOBS=$(( ${#MODELS[@]} * ${#TEMPS[@]} * ${#REPS[@]} ))
-echo "Chain on card $CARD, port $PORT: $N_JOBS jobs, $N_VULNS vulnerabilities x ${#LEVELS[@]} levels = $(( N_VULNS * ${#LEVELS[@]} )) cells each"
+echo "Chain on card $CARD, port $PORT, --gpu-memory-utilization $GPU_MEM: $N_JOBS jobs, $N_VULNS vulnerabilities x ${#LEVELS[@]} levels = $(( N_VULNS * ${#LEVELS[@]} )) cells each"
 echo "Repository: $(pwd) @ $(git rev-parse --short HEAD 2>/dev/null || echo '?')"
 (( DRY_RUN )) && echo "Dry run: nothing is submitted; <jobN> stands for the id job N would get."
 echo
@@ -158,6 +172,7 @@ for model in "${MODELS[@]}"; do
             [[ -n "$PREV" ]] && cmd+=(--dependency="afterany:$PREV")
             cmd+=(leylak/run_model.sbatch "$model"
                   --port "$PORT" --max-model-len "$MAX_MODEL_LEN"
+                  --gpu-memory-utilization "$GPU_MEM"
                   -- --vulns-file "$VULNS_FILE" --levels "${LEVELS[@]}"
                   --temperature "$t" --repetition "$r"
                   --concurrency "$CONCURRENCY" --logs-dir "logs/main/$model")
@@ -176,14 +191,14 @@ for model in "${MODELS[@]}"; do
                 [[ "$id" =~ ^[0-9]+$ ]] || { echo "sbatch printed '$out', not a job id" >&2; exit 1; }
                 SUBMITTED+=("$id")
             fi
-            ROWS+=("$(printf '%-8s %-18s %-5s %-3s %-9s %s' "$id" "$model" "t$t" "r$r" "$limit" "${PREV:--}")")
+            ROWS+=("$(printf '%-8s %-18s %-5s %-3s %-9s %-8s %s' "$id" "$model" "t$t" "r$r" "$limit" "$GPU_MEM" "${PREV:--}")")
             PREV="$id"
         done
     done
 done
 
 (( DRY_RUN )) && echo
-printf '%-8s %-18s %-5s %-3s %-9s %s\n' "job" "model" "temp" "rep" "limit" "after"
+printf '%-8s %-18s %-5s %-3s %-9s %-8s %s\n' "job" "model" "temp" "rep" "limit" "gpu-mem" "after"
 printf '%s\n' "${ROWS[@]}"
 if (( ! DRY_RUN )); then
     echo

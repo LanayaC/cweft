@@ -274,6 +274,12 @@ ids and a `scancel` line that withdraws the whole chain. Other options:
 - `--temperatures` and `--repetitions` pick a subset.
 - `--after JOBID` makes the first job wait for another job as well.
 - `--time HH:MM:SS` sets one limit for every job.
+- `--gpu-memory-utilization F` sets the fraction of the card vLLM may claim,
+  for every job (default 0.85). gpu5 is shared with other users. At
+  `run_model.sbatch`'s own default, 0.92, vLLM's budget was 87.4 GiB, it peaked
+  at 90.7 GiB during warm-up, and the job ran out of memory while another user
+  held about 3.6 GiB of the same card. Check `nvidia-smi` on gpu5 before
+  submitting, and lower the value if someone else is using more.
 
 Generation logs go to `logs/main/<model>/t<temperature>/r<repetition>/`. Each
 job's own log is `~/cweft_<model>_<jobid>.log`, as in section 4.

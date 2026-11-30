@@ -156,7 +156,8 @@ def test_dry_run_prints_the_whole_chain_in_order():
     expected = [(m, t, rep) for m in MODELS for t in ("0.0", "0.5", "1.0") for rep in "123"]
     for i, (cmd, (model, t, rep)) in enumerate(zip(cmds, expected), start=1):
         assert cmd.startswith("CUDA_VISIBLE_DEVICES=1 sbatch --parsable ")
-        assert f" leylak/run_model.sbatch {model} --port 8001 --max-model-len 65536 -- " in cmd
+        assert (f" leylak/run_model.sbatch {model} --port 8001 --max-model-len 65536 "
+                f"--gpu-memory-utilization 0.85 -- ") in cmd
         assert (f"--vulns-file data/main_run_vulns.txt --levels L1 L2 L3a L3b "
                 f"--temperature {t} --repetition {rep} --concurrency 8 "
                 f"--logs-dir logs/main/{model}") in cmd
@@ -199,6 +200,32 @@ def test_a_refused_submission_stops_the_chain(stub):
     assert r.returncode == 1
     assert len((stub / "calls").read_text().splitlines()) == 3
     assert "Already submitted: 501 502" in r.stderr
+
+
+@needs_bash
+def test_an_explicit_gpu_memory_utilization_reaches_every_job(stub):
+    r = submit("--card", "1", "--port", "8001", "--models", MODELS[3],
+               "--gpu-memory-utilization", "0.8", stub_dir=stub)
+    assert r.returncode == 0, r.stderr
+    calls = (stub / "calls").read_text().splitlines()
+    assert len(calls) == 9
+    # Before --, so run_model.sbatch takes it, not generate.py; and only once.
+    assert all(f"run_model.sbatch {MODELS[3]} --port 8001 --max-model-len 65536 "
+               f"--gpu-memory-utilization 0.8 -- " in c for c in calls)
+    assert all(c.count("--gpu-memory-utilization") == 1 for c in calls)
+    assert "--gpu-memory-utilization 0.8:" in r.stdout          # the header line
+    rows = [ln for ln in r.stdout.splitlines() if MODELS[3] in ln and ln[:1].isdigit()]
+    assert len(rows) == 9 and all(ln.split()[5] == "0.8" for ln in rows)   # gpu-mem column
+
+
+@needs_bash
+@pytest.mark.parametrize("value", ["1.5", "0", "92", "0.92x", "-0.5"])
+def test_a_bad_gpu_memory_utilization_is_refused_before_any_submission(stub, value):
+    r = submit("--card", "0", "--port", "8000", "--gpu-memory-utilization", value, stub_dir=stub)
+    assert r.returncode == 2
+    assert "--gpu-memory-utilization takes a fraction in (0,1]" in r.stderr
+    assert f"(got {value})" in r.stderr
+    assert not (stub / "calls").exists()                        # nothing reached sbatch
 
 
 @needs_bash
