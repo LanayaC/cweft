@@ -40,13 +40,13 @@ VULNS_FILE=data/main_run_vulns.txt
 
 # Per-job time limits: the concurrency-8 estimate plus 50% and 15 minutes to
 # load the model, from scripts/estimate_main_run.py (pilot speeds, an assumed
-# x4 gain from batching). gemma-31b's estimate (8.5 h) plus margin exceeds the
-# partition's 12 h cap, so it gets the cap itself.
+# x4 gain from batching, the 122 entries in data/main_run_vulns.txt). All are
+# under the partition's 12 h cap.
 declare -A TIME_LIMIT=(
-    [granite-8b-bf16]=03:15:00
-    [gemma-12b-bf16]=05:30:00
-    [granite-30b-bf16]=10:15:00
-    [gemma-31b-bf16]=12:00:00
+    [granite-8b-bf16]=03:00:00
+    [gemma-12b-bf16]=04:45:00
+    [granite-30b-bf16]=09:00:00
+    [gemma-31b-bf16]=11:30:00
 )
 declare -A SHORT=(
     [granite-8b-bf16]=granite8b

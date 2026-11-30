@@ -29,34 +29,37 @@ MODELS = ["granite-8b-bf16", "gemma-12b-bf16", "granite-30b-bf16", "gemma-31b-bf
 # ── the list ──────────────────────────────────────────────────────────────
 
 def test_the_committed_list_matches_the_baselines():
-    included, _, _ = mrv.select()
+    included, _ = mrv.select()
     assert mrv.OUT.read_text(encoding="utf-8") == mrv.render(included)
 
 
 def test_the_list_counts_and_exclusions():
-    included, excluded, _ = mrv.select()
-    assert sum(v.startswith("VUL4J-") for v in included) == 41
-    assert len(included) - 41 == 107
-    assert [v for v, _ in excluded["vul4j"]] == ["VUL4J-36"]
-    assert sorted(v for v, _ in excluded["patcheval"]) == ["CVE-2019-7539", "CVE-2020-10691"]
+    included, excluded = mrv.select()
+    assert sum(v.startswith("VUL4J-") for v in included) == 39
+    assert len(included) - 39 == 83
+    assert [v for v, _ in excluded["vul4j"]] == ["VUL4J-2", "VUL4J-36", "VUL4J-62"]
+    assert len(excluded["patcheval"]) == 26
+    assert all(why for _, why in excluded["vul4j"] + excluded["patcheval"])
     # Vul4J first, then PatchEval, each in its dataset's order
     assert included == [v for v in DATASETS["all"] if v in set(included)]
 
 
-def test_vul4j_rule_is_the_original_compiling():
-    assert mrv.vul4j_reason(None)
-    assert mrv.vul4j_reason({"status": "compile_failed_original", "phase": "original"})
-    # no judged set, or no PoV, still leaves L0/L1 gradable
-    assert mrv.vul4j_reason({"status": "no_judged_set", "original_run": {}}) == ""
-    assert mrv.vul4j_reason({"status": "pov_not_found", "original_run": {}}) == ""
+def test_the_list_is_exactly_what_the_graders_accept():
+    import evaluate
+    import patcheval_eval
+    included = set(mrv.select()[0])
+    v4, pe = evaluate.load_baseline(), patcheval_eval.load_baseline()
+    for v in DATASETS["vul4j"]:
+        assert (v in included) == (evaluate.refusal(v4.get(v)) == "")
+    for v in DATASETS["patcheval"]:
+        assert (v in included) == (patcheval_eval.refusal(pe.get(v)) == "")
 
 
-def test_patcheval_rule_is_a_validated_l0_check():
-    good = {"passes_on_original": True, "fails_on_broken_copy": True}
-    assert mrv.patcheval_reason({"status": "setup_failed", "phase": "poc", "l0": good}) == ""
-    assert mrv.patcheval_reason({"status": "setup_failed", "phase": "l0"})
-    assert mrv.patcheval_reason({"status": "ok", "l0": {**good, "fails_on_broken_copy": False}})
-    assert mrv.patcheval_reason(None)
+def test_a_reason_carries_the_baselines_own_account():
+    entry = {"status": "setup_failed", "phase": "poc", "problem": "PoC hangs\nmore"}
+    why = mrv.reason("patcheval", entry)
+    assert "setup_failed" in why and "'poc'" in why and "PoC hangs" in why and "more" not in why
+    assert mrv.reason("vul4j", None)
 
 
 # ── generate.py --vulns-file ─────────────────────────────────────────────
@@ -87,7 +90,7 @@ def _run_generate(monkeypatch, tmp_path, *args):
 
 def test_generate_reads_the_main_list(monkeypatch, tmp_path, capsys):
     _run_generate(monkeypatch, tmp_path, "--vulns-file", str(mrv.OUT))
-    assert "Plan: 148 cells" in capsys.readouterr().out
+    assert "Plan: 122 cells" in capsys.readouterr().out
 
 
 def test_vulns_and_vulns_file_are_exclusive(monkeypatch, tmp_path):
@@ -161,7 +164,7 @@ def test_dry_run_prints_the_whole_chain_in_order():
             assert "--dependency" not in cmd
         else:
             assert f"--dependency=afterany:<job{i - 1}>" in cmd
-    assert "--time=03:15:00" in cmds[0] and "--time=12:00:00" in cmds[-1]
+    assert "--time=03:00:00" in cmds[0] and "--time=11:30:00" in cmds[-1]
 
 
 @needs_bash

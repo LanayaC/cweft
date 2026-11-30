@@ -175,43 +175,48 @@ repetition.
 | Repetitions | 1, 2, 3 at every temperature |
 | Levels | L1 L2 L3a L3b |
 | Server | `--max-model-len 65536`, one card, `--concurrency 8` |
-| Vulnerabilities | the 148 in `data/main_run_vulns.txt` |
+| Vulnerabilities | the 122 in `data/main_run_vulns.txt` |
 
-One job is 148 x 4 = 592 cells, so one model is 5,328 cells and the whole run
-is 21,312 cells.
+One job is 122 x 4 = 488 cells, so one model is 4,392 cells and the whole run
+is 17,568 cells.
 
 ### The vulnerability list
 
-`data/main_run_vulns.txt` holds every Vul4J and PatchEval entry that can be
-graded at least at L0/L1 under the current baselines, which means its baseline
-shows that the L0 check works. For Vul4J, the original compiled offline. For
-PatchEval, the L0 checker passed on the original and failed on a broken copy.
-`python scripts/main_run_vulns.py` rebuilds the list from the baselines and
-prints the report. Add `--check` to see whether the file is still up to date.
+`data/main_run_vulns.txt` holds exactly the entries the grader scores today,
+from L0 to L3: 39 of 42 Vul4J and 83 of 109 PatchEval. The script uses the
+graders' own checks, `evaluate.refusal` and `patcheval_eval.refusal`, so the
+list cannot drift from what grading accepts. For Vul4J that means status `ok`,
+PoV tests and a judged set. For PatchEval it means status `ok`, a judged set,
+and a recorded image digest and test command. `python scripts/main_run_vulns.py`
+rebuilds the list and prints every excluded entry with its reason. Add
+`--check` to see whether the file is still up to date.
 
-| Dataset | Included | Up to L3 | Lower ceiling | Excluded |
-|---|--:|--:|--:|--:|
-| Vul4J | 41 of 42 | 39 | 2 | 1 |
-| PatchEval | 107 of 109 | 83 | 24 | 2 |
+Excluded from Vul4J (3), as also listed in the main README:
 
-Excluded, because not even L0 can be graded:
+| Entry | Status | Why |
+|---|---|---|
+| VUL4J-2 | `no_judged_set` | No test passes in all three reference-fix runs. |
+| VUL4J-36 | `compile_failed_original` | The build downloads NER models whose URLs are gone (`data/vul4j/VUL4J36.md`). |
+| VUL4J-62 | `pov_not_found` | The PoV is an LDAP integration test the build never runs. |
 
-- VUL4J-36 (`compile_failed_original`): its build downloads NER models whose
-  URLs are gone (see `data/vul4j/VUL4J36.md`).
-- CVE-2019-7539 (`setup_failed` at `frozen_file`): the file in the image
-  differs from the dataset's commit, so the prompt would show other code.
-- CVE-2020-10691 (`setup_failed` at `l0`): `fix-run.sh` names no Python
-  interpreter, so the L0 check cannot run.
+Excluded from PatchEval (26):
 
-The 26 entries with a lower ceiling are generated but `evaluate.py` refuses
-them today, since it grades only `ok` baselines. Their highest gradable level:
-
-- PoV or PoC works but there is no judged set, so L2 and L3 cannot be told
-  apart (19): VUL4J-2, CVE-2020-7795 and the 17 PatchEval `no_judged_set`
-  entries.
-- The PoV or PoC is unusable, so only L0 vs. compiles (7): VUL4J-62,
-  CVE-2015-1326, CVE-2016-1000232, CVE-2020-15278, CVE-2020-26294,
-  CVE-2020-28494 and CVE-2021-3281.
+| Entry | Status, phase | Why |
+|---|---|---|
+| CVE-2015-1326 | `setup_failed`, poc | `vul-run.sh` timed out after 900 s. |
+| CVE-2016-1000232 | `setup_failed`, poc | `vul-run.sh` passes on the vulnerable code: the PoC does not show the bug. |
+| CVE-2019-7539 | `setup_failed`, frozen_file | The file in the image differs from the dataset's copy. |
+| CVE-2020-10691 | `setup_failed`, l0 | `fix-run.sh` names no Python interpreter for the L0 check. |
+| CVE-2020-15278 | `setup_failed`, poc | The reference fix fails its own PoC. |
+| CVE-2020-26294 | `setup_failed`, poc | `fix-run.sh` fetches Go modules from the network and fails offline. |
+| CVE-2020-28494 | `setup_failed`, poc | The reference fix fails its own PoC. |
+| CVE-2021-3281 | `setup_failed`, poc | The reference fix fails its own PoC. |
+| CVE-2020-7795 | `setup_failed`, test_plan | `unit_test.sh` uses a runner whose output cannot be made machine-readable. |
+| CVE-2018-16482, CVE-2020-7631, CVE-2021-21321, CVE-2021-23376, CVE-2023-24623, CVE-2023-28155 | `no_judged_set` | No test passes in all three reference-fix runs. |
+| CVE-2020-26299 | `no_judged_set` | No reference-fix run completed. |
+| CVE-2019-19499, CVE-2020-7675, CVE-2021-23363, CVE-2021-33420, CVE-2024-23334 | `no_judged_set` | The test output cannot be parsed in any reference-fix run. |
+| CVE-2021-21354, CVE-2021-43798, CVE-2023-33977, CVE-2023-49736 | `no_judged_set` | Test collection fails in every reference-fix run. |
+| CVE-2022-4643 | `no_judged_set` | No tests match the test command. |
 
 ### Time per job
 
@@ -219,25 +224,25 @@ them today, since it grades only `ok` baselines. Their highest gradable level:
 pilot (`logs/pilot/<model>/t0.0/r1/`, which must be copied back first). Each
 response is the whole file again, so a job's work is about the total length of
 its files. The pilot's speed turns that into hours: this predicts the pilot's
-own output tokens to within 2%. The main list's files are about 2.3 times the
-pilot's on average, and VUL4J-78 and -79 alone are about 9% of the work.
+own output tokens to within 2%. The main list's files are about 2.4 times the
+pilot's on average, and VUL4J-78 and -79 alone are about 10% of the work.
 
 | Model | Pilot tok/s | Output per job | h/job, one at a time | h/job at concurrency 8 | Time limit | h/model |
 |---|--:|--:|--:|--:|--:|--:|
-| granite-8b-bf16 | 74.1 | 2.1 M tok | 8.0 | 2.0 | 03:15:00 | 18 |
-| gemma-12b-bf16 | 52.2 | 2.6 M tok | 13.8 | 3.4 | 05:30:00 | 31 |
-| granite-30b-bf16 | 22.3 | 2.1 M tok | 26.4 | 6.6 | 10:15:00 | 59 |
-| gemma-31b-bf16 | 21.0 | 2.6 M tok | 34.2 | 8.5 | 12:00:00 | 77 |
+| granite-8b-bf16 | 74.1 | 1.8 M tok | 6.9 | 1.7 | 03:00:00 | 16 |
+| gemma-12b-bf16 | 52.2 | 2.2 M tok | 12.0 | 3.0 | 04:45:00 | 27 |
+| granite-30b-bf16 | 22.3 | 1.8 M tok | 23.0 | 5.7 | 09:00:00 | 52 |
+| gemma-31b-bf16 | 21.0 | 2.2 M tok | 29.7 | 7.4 | 11:30:00 | 67 |
 
-That is about 185 GPU hours in all, or about 93 hours of wall time on gpu5's
+That is about 161 GPU hours in all, or about 81 hours of wall time on gpu5's
 two cards.
 
 **The concurrency-8 speed is an assumption, not a measurement.** Every pilot
 cell ran one at a time, so the column above simply divides the sequential time
 by 4. The time limit is that estimate plus 50%, plus 15 minutes to load the
-model, capped at the partition's 12 hours. gemma-31b reaches the cap, so it
-has the least margin: if batching gains less than about 2.9 times, its jobs
-will not finish within 12 hours. After the first job of each model, compare its
+model, rounded up to 15 minutes. All four fit under the partition's 12 hours.
+gemma-31b has the least room: if batching gains less than about 2.5 times, its
+jobs will not finish within 12 hours. After the first job of each model, compare its
 elapsed time (`sacct -j <id> -o JobName,Elapsed,State`) with the table.
 Re-run the script with `--speedup` set to the measured gain, and give later
 submissions `--time` if the limits need to change.
@@ -255,7 +260,7 @@ bash leylak/submit_main.sh --card 0 --port 8000 --dry-run
 ```
 
 To use both cards, run two chains with different ports. This split gives each
-card about the same hours (about 95 and 90 by the table above):
+card about the same hours (about 83 and 79 by the table above):
 
 ```bash
 bash leylak/submit_main.sh --card 0 --port 8000 --models granite-8b-bf16 gemma-31b-bf16
