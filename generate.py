@@ -17,6 +17,7 @@ Usage:
     --repetition 2                         # the second repetition, logs/t0.5/r2/
     --models claude                        # only one model
     --vulns VUL4J-1                        # only one vuln
+    --vulns-file data/main_run_vulns.txt   # the vulns listed in a file
     --levels L1 L2                         # only two levels
     --dataset patcheval                    # the 109 PatchEval entries (no Docker)
     --dataset all                          # Vul4J then PatchEval
@@ -291,6 +292,23 @@ def cap_risks(cells, reasoning_reserve: int = capcheck.GPT_REASONING_RESERVE):
 # Main loop
 # ──────────────────────────────────────────────────────────────────────
 
+def read_vulns_file(path: Path) -> list:
+    """
+    The vul_ids in a list file, in order: one per line, blank lines and anything
+    after '#' ignored. Raises ValueError for an empty list or an id that is in
+    no dataset, before any server time is spent on it.
+    """
+    ids = [line.split("#", 1)[0].strip()
+           for line in path.read_text(encoding="utf-8").splitlines()]
+    ids = [i for i in ids if i]
+    if not ids:
+        raise ValueError(f"{path} lists no vulnerabilities")
+    unknown = [i for i in ids if i not in DATASETS["all"]]
+    if unknown:
+        raise ValueError(f"{path} lists ids in no dataset: {', '.join(unknown[:10])}")
+    return ids
+
+
 def main():
     ap = argparse.ArgumentParser(description="Generate LLM patches for CWEFT")
     ap.add_argument("--models", nargs="+", choices=list(MODELS), default=list(MODELS))
@@ -301,8 +319,12 @@ def main():
                     help="which repetition this is, from 1 (default 1); sets the vLLM seed")
     ap.add_argument("--dataset", choices=list(DATASETS), default="vul4j",
                     help="Which vulns to run when --vulns is not given (default: vul4j)")
-    ap.add_argument("--vulns",  nargs="+", default=None,
-                    help="Explicit vul_ids (VUL4J-N or PatchEval CVE ids); overrides --dataset")
+    which = ap.add_mutually_exclusive_group()
+    which.add_argument("--vulns",  nargs="+", default=None,
+                       help="Explicit vul_ids (VUL4J-N or PatchEval CVE ids); overrides --dataset")
+    which.add_argument("--vulns-file", type=Path, default=None,
+                       help="read the vul_ids from this file, one per line ('#' starts a "
+                            "comment), e.g. data/main_run_vulns.txt; overrides --dataset")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--logs-dir", type=Path, default=None,
                     help="base folder instead of logs/; logs go to its "
@@ -324,6 +346,11 @@ def main():
     if args.concurrency < 1:
         ap.error("--concurrency must be at least 1")
     set_logs_dir((args.logs_dir or LOGS_DIR) / run_subdir(args.temperature, args.repetition))
+    if args.vulns_file is not None:
+        try:
+            args.vulns = read_vulns_file(args.vulns_file)
+        except (OSError, ValueError) as e:
+            ap.error(f"--vulns-file: {e}")
     if args.vulns is None:
         args.vulns = DATASETS[args.dataset]
 

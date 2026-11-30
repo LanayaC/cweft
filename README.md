@@ -172,6 +172,9 @@ python analyze.py --results results/t1.0/r1/results.csv
 python monitor.py
 ```
 
+The open-weight models run on the LEYLAK cluster through vLLM. Setup, single jobs and the
+main run (`leylak/submit_main.sh`) are described in [leylak/README.md](leylak/README.md).
+
 Generation and evaluation are both resumable. Cells whose artifact already exists are
 skipped, so partial re-runs do not re-incur API cost or recompute.
 

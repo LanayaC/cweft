@@ -162,3 +162,134 @@ Logs from before temperatures existed have no `t<temperature>/r<repetition>/`
 folders. Leave out `--temperature` to grade them from the folder you name.
 
 Grading is resumable too: cells already in the results file are skipped.
+
+## 7. The main run
+
+The main open-weight run is 36 jobs: one per model, temperature and
+repetition.
+
+| | |
+|---|---|
+| Models, in this order | granite-8b-bf16, gemma-12b-bf16, granite-30b-bf16, gemma-31b-bf16 |
+| Temperatures | 0, 0.5, 1.0 |
+| Repetitions | 1, 2, 3 at every temperature |
+| Levels | L1 L2 L3a L3b |
+| Server | `--max-model-len 65536`, one card, `--concurrency 8` |
+| Vulnerabilities | the 148 in `data/main_run_vulns.txt` |
+
+One job is 148 x 4 = 592 cells, so one model is 5,328 cells and the whole run
+is 21,312 cells.
+
+### The vulnerability list
+
+`data/main_run_vulns.txt` holds every Vul4J and PatchEval entry that can be
+graded at least at L0/L1 under the current baselines, which means its baseline
+shows that the L0 check works. For Vul4J, the original compiled offline. For
+PatchEval, the L0 checker passed on the original and failed on a broken copy.
+`python scripts/main_run_vulns.py` rebuilds the list from the baselines and
+prints the report. Add `--check` to see whether the file is still up to date.
+
+| Dataset | Included | Up to L3 | Lower ceiling | Excluded |
+|---|--:|--:|--:|--:|
+| Vul4J | 41 of 42 | 39 | 2 | 1 |
+| PatchEval | 107 of 109 | 83 | 24 | 2 |
+
+Excluded, because not even L0 can be graded:
+
+- VUL4J-36 (`compile_failed_original`): its build downloads NER models whose
+  URLs are gone (see `data/vul4j/VUL4J36.md`).
+- CVE-2019-7539 (`setup_failed` at `frozen_file`): the file in the image
+  differs from the dataset's commit, so the prompt would show other code.
+- CVE-2020-10691 (`setup_failed` at `l0`): `fix-run.sh` names no Python
+  interpreter, so the L0 check cannot run.
+
+The 26 entries with a lower ceiling are generated but `evaluate.py` refuses
+them today, since it grades only `ok` baselines. Their highest gradable level:
+
+- PoV or PoC works but there is no judged set, so L2 and L3 cannot be told
+  apart (19): VUL4J-2, CVE-2020-7795 and the 17 PatchEval `no_judged_set`
+  entries.
+- The PoV or PoC is unusable, so only L0 vs. compiles (7): VUL4J-62,
+  CVE-2015-1326, CVE-2016-1000232, CVE-2020-15278, CVE-2020-26294,
+  CVE-2020-28494 and CVE-2021-3281.
+
+### Time per job
+
+`python scripts/estimate_main_run.py` estimates each job's time from the
+pilot (`logs/pilot/<model>/t0.0/r1/`, which must be copied back first). Each
+response is the whole file again, so a job's work is about the total length of
+its files. The pilot's speed turns that into hours: this predicts the pilot's
+own output tokens to within 2%. The main list's files are about 2.3 times the
+pilot's on average, and VUL4J-78 and -79 alone are about 9% of the work.
+
+| Model | Pilot tok/s | Output per job | h/job, one at a time | h/job at concurrency 8 | Time limit | h/model |
+|---|--:|--:|--:|--:|--:|--:|
+| granite-8b-bf16 | 74.1 | 2.1 M tok | 8.0 | 2.0 | 03:15:00 | 18 |
+| gemma-12b-bf16 | 52.2 | 2.6 M tok | 13.8 | 3.4 | 05:30:00 | 31 |
+| granite-30b-bf16 | 22.3 | 2.1 M tok | 26.4 | 6.6 | 10:15:00 | 59 |
+| gemma-31b-bf16 | 21.0 | 2.6 M tok | 34.2 | 8.5 | 12:00:00 | 77 |
+
+That is about 185 GPU hours in all, or about 93 hours of wall time on gpu5's
+two cards.
+
+**The concurrency-8 speed is an assumption, not a measurement.** Every pilot
+cell ran one at a time, so the column above simply divides the sequential time
+by 4. The time limit is that estimate plus 50%, plus 15 minutes to load the
+model, capped at the partition's 12 hours. gemma-31b reaches the cap, so it
+has the least margin: if batching gains less than about 2.9 times, its jobs
+will not finish within 12 hours. After the first job of each model, compare its
+elapsed time (`sacct -j <id> -o JobName,Elapsed,State`) with the table.
+Re-run the script with `--speedup` set to the measured gain, and give later
+submissions `--time` if the limits need to change.
+
+### Submit
+
+`leylak/submit_main.sh` submits one chain on one card. Each job starts when
+the one before it ends (`afterany`), so a job that fails or runs out of time
+does not stop the rest of the chain. Card and port are required. Always look
+at the plan with `--dry-run` first; it only prints the sbatch commands:
+
+```bash
+cd ~/cweft && git pull
+bash leylak/submit_main.sh --card 0 --port 8000 --dry-run
+```
+
+To use both cards, run two chains with different ports. This split gives each
+card about the same hours (about 95 and 90 by the table above):
+
+```bash
+bash leylak/submit_main.sh --card 0 --port 8000 --models granite-8b-bf16 gemma-31b-bf16
+bash leylak/submit_main.sh --card 1 --port 8001 --models gemma-12b-bf16 granite-30b-bf16
+```
+
+Within a chain, models always run in the design's order, then temperature
+0, 0.5, 1.0, then repetition 1, 2, 3. The script prints a table of the job
+ids and a `scancel` line that withdraws the whole chain. Other options:
+
+- `--temperatures` and `--repetitions` pick a subset.
+- `--after JOBID` makes the first job wait for another job as well.
+- `--time HH:MM:SS` sets one limit for every job.
+
+Generation logs go to `logs/main/<model>/t<temperature>/r<repetition>/`. Each
+job's own log is `~/cweft_<model>_<jobid>.log`, as in section 4.
+
+### A job that did not finish
+
+`generate.py` skips every cell that already has a good log. Submitting the
+same model, temperature and repetition again therefore finishes only what is
+missing. For example, after `cweft-gemma31b-t0.5-r2` times out:
+
+```bash
+bash leylak/submit_main.sh --card 0 --port 8000 --models gemma-31b-bf16 --temperatures 0.5 --repetitions 2
+```
+
+A job whose cells are all done exits as soon as its server is up.
+
+### Copy back
+
+```powershell
+scp -r user@leylak:cweft/logs/main C:\Users\lanay\cweft\logs\
+```
+
+Then grade each model's folder as in section 6, with
+`--logs-dir logs/main/<model>`.
