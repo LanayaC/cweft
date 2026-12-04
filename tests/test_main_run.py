@@ -165,7 +165,7 @@ def test_dry_run_prints_the_whole_chain_in_order():
             assert "--dependency" not in cmd
         else:
             assert f"--dependency=afterany:<job{i - 1}>" in cmd
-    assert "--time=03:00:00" in cmds[0] and "--time=11:30:00" in cmds[-1]
+    assert "--time=06:30:00" in cmds[0] and "--time=12:00:00" in cmds[-1]
 
 
 @needs_bash

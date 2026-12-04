@@ -93,6 +93,18 @@ server already uses that port on the node) and `--wait-timeout S` (default
 3600 seconds for the server to come up). Add `--dry-run` after `--` to check a
 plan without generating anything.
 
+Waiting for room on a shared card: vLLM refuses to start when the card has
+less free memory than `--gpu-memory-utilization` × its total, which happens
+when other users hold memory on it. So before starting vLLM the job checks
+each of its cards with `nvidia-smi` (by physical index, from
+`CUDA_VISIBLE_DEVICES`) until each has that much free plus 4 GiB, and logs
+every check with a timestamp. If vLLM still refuses for lack of memory, the
+job goes back to waiting and tries again. `--gpu-wait S` (default 3600) is the
+most time all of this may take in total, and `--gpu-check-interval S` (default
+300) is the time between checks. When the wait runs out the job prints
+`GAVE UP`, then `nvidia-smi`, and exits with code 75 having generated
+nothing; `sacct -j <id> -o JobName,State,ExitCode` shows `75:0`.
+
 To let vLLM batch requests, add `--concurrency N` after `--`; generate.py then
 keeps up to N cells in flight, and each log records the N it ran under. The
 default, 1, sends one cell at a time. Batching can change floating-point
@@ -227,25 +239,35 @@ its files. The pilot's speed turns that into hours: this predicts the pilot's
 own output tokens to within 2%. The main list's files are about 2.4 times the
 pilot's on average, and VUL4J-78 and -79 alone are about 10% of the work.
 
-| Model | Pilot tok/s | Output per job | h/job, one at a time | h/job at concurrency 8 | Time limit | h/model |
-|---|--:|--:|--:|--:|--:|--:|
-| granite-8b-bf16 | 74.1 | 1.8 M tok | 6.9 | 1.7 | 03:00:00 | 16 |
-| gemma-12b-bf16 | 52.2 | 2.2 M tok | 12.0 | 3.0 | 04:45:00 | 27 |
-| granite-30b-bf16 | 22.3 | 1.8 M tok | 23.0 | 5.7 | 09:00:00 | 52 |
-| gemma-31b-bf16 | 21.0 | 2.2 M tok | 29.7 | 7.4 | 11:30:00 | 67 |
+| Model | Pilot tok/s | Output per job | h/job, one at a time | h/job at concurrency 8 | Time limit | h/model | Gain needed for 12 h |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| granite-8b-bf16 | 74.1 | 1.8 M tok | 6.9 | 3.5 | 06:30:00 | 31 | ×0.65 |
+| gemma-12b-bf16 | 52.2 | 2.2 M tok | 12.0 | 6.0 | 10:15:00 | 54 | ×1.11 |
+| granite-30b-bf16 | 22.3 | 1.8 M tok | 23.0 | 11.5 | 12:00:00 (cap) | 103 | ×2.14 |
+| gemma-31b-bf16 | 21.0 | 2.2 M tok | 29.7 | 14.9 | 12:00:00 (cap) | 134 | ×2.77 |
 
-That is about 161 GPU hours in all, or about 81 hours of wall time on gpu5's
+That is about 322 GPU hours in all, or about 161 hours of wall time on gpu5's
 two cards.
 
 **The concurrency-8 speed is an assumption, not a measurement.** Every pilot
-cell ran one at a time, so the column above simply divides the sequential time
-by 4. The time limit is that estimate plus 50%, plus 15 minutes to load the
-model, rounded up to 15 minutes. All four fit under the partition's 12 hours.
-gemma-31b has the least room: if batching gains less than about 2.5 times, its
-jobs will not finish within 12 hours. After the first job of each model, compare its
-elapsed time (`sacct -j <id> -o JobName,Elapsed,State`) with the table.
-Re-run the script with `--speedup` set to the measured gain, and give later
-submissions `--time` if the limits need to change.
+cell ran one at a time, so the column above divides the sequential time by an
+assumed gain of 2. The first estimate assumed 4. The first main-run jobs on the
+shared card showed less than about 2.5: granite-8b, estimated at 1.7 h, did not
+finish in 3 hours. The time limit is the estimate plus 50%, plus 15 minutes to
+load the model, plus 1 hour for the job to wait for room on the card
+(`--gpu-wait`, section 3), rounded up to 15 minutes and capped at the
+partition's 12 hours.
+
+The last column is the least gain with which one job still fits in 12 hours
+after a full hour's wait. The two small models have ample room. granite-30b
+needs about ×2.1 and gemma-31b about ×2.8, which is more than the shared card
+has shown so far, so **expect gemma-31b jobs, and possibly granite-30b jobs, to
+time out**. A job that runs out of time is not lost: submit the same
+combination again and it continues (see "A job that did not finish"). After the
+first job of each model, compare its elapsed time (`sacct -j <id> -o
+JobName,Elapsed,State`) with the table, re-run the script with `--speedup` set to
+the measured gain, and give later submissions `--time` if the limits need to
+change.
 
 ### Submit
 
@@ -260,7 +282,7 @@ bash leylak/submit_main.sh --card 0 --port 8000 --dry-run
 ```
 
 To use both cards, run two chains with different ports. This split gives each
-card about the same hours (about 83 and 79 by the table above):
+card about the same hours (about 165 and 157 by the table above):
 
 ```bash
 bash leylak/submit_main.sh --card 0 --port 8000 --models granite-8b-bf16 gemma-31b-bf16
@@ -294,7 +316,16 @@ missing. For example, after `cweft-gemma31b-t0.5-r2` times out:
 bash leylak/submit_main.sh --card 0 --port 8000 --models gemma-31b-bf16 --temperatures 0.5 --repetitions 2
 ```
 
-A job whose cells are all done exits as soon as its server is up.
+A job whose cells are all done exits 0 within seconds. Before waiting for the
+card, it runs `generate.py --dry-run` with its own arguments, and if that
+reports `to run: 0` it logs the plan line and stops, without loading the model.
+A resubmitted or chained combination that is already finished therefore costs
+no GPU time.
+
+A job that exited with code 75 gave up waiting for room on the card and
+generated nothing. Because the chain uses `afterany`, the next job starts
+anyway and waits for the card in its turn. Resubmit the combinations that
+gave up the same way.
 
 ### Copy back
 

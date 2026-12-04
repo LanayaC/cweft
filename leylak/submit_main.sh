@@ -44,15 +44,19 @@ GPU_MEM_DEFAULT=0.85
 CONCURRENCY=8
 VULNS_FILE=data/main_run_vulns.txt
 
-# Per-job time limits: the concurrency-8 estimate plus 50% and 15 minutes to
-# load the model, from scripts/estimate_main_run.py (pilot speeds, an assumed
-# x4 gain from batching, the 122 entries in data/main_run_vulns.txt). All are
-# under the partition's 12 h cap.
+# Per-job time limits from scripts/estimate_main_run.py: the concurrency-8
+# estimate plus 50%, 15 minutes to load the model and 1 hour for
+# run_model.sbatch to wait for room on the shared card (its --gpu-wait). The
+# estimate assumes a x2 gain from batching: the first jobs on the shared card
+# showed less than x2.5 (granite-8b did not finish in 3 hours). The two large
+# models reach the partition's 12 h cap and still need a gain of about x2.1
+# (granite-30b) and x2.8 (gemma-31b) to finish one job in it; a job that runs
+# out of time is continued by submitting the same combination again.
 declare -A TIME_LIMIT=(
-    [granite-8b-bf16]=03:00:00
-    [gemma-12b-bf16]=04:45:00
-    [granite-30b-bf16]=09:00:00
-    [gemma-31b-bf16]=11:30:00
+    [granite-8b-bf16]=06:30:00
+    [gemma-12b-bf16]=10:15:00
+    [granite-30b-bf16]=12:00:00
+    [gemma-31b-bf16]=12:00:00
 )
 declare -A SHORT=(
     [granite-8b-bf16]=granite8b
